@@ -46,6 +46,14 @@ jobs:
                   raise SystemExit(f'Missing expected CMake text: {old}')
               source = source.replace(old, new)
           p.write_text(source)
+
+          config = Path("Configuration.cpp")
+          source = config.read_text()
+          anchor = "    if (QDir::isRelativePath (CMAKE_INSTALL_DATADIR))"
+          if source.count(anchor) != 1:
+              raise SystemExit("Could not find the resource path selector")
+          source = source.replace(anchor, '#if defined (Q_OS_MAC)\n    return QApplication::applicationDirPath () + QStringLiteral("/../Resources/") + PROJECT_EXECUTABLE_NAME;\n#endif\n' + anchor)
+          config.write_text(source)
           PY
           cmake -S . -B build -G Ninja             -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64             -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0             -DCMAKE_OSX_SYSROOT="$(xcrun --sdk macosx --show-sdk-path)"             -DCMAKE_Fortran_COMPILER="$fc" -DCMAKE_PREFIX_PATH="$qt;$(brew --prefix)"             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/stage"             -DWSJT_SKIP_MANPAGES=ON -DWSJT_GENERATE_DOCS=OFF
           cmake --build build --parallel 4
@@ -62,7 +70,11 @@ jobs:
           for category in platforms audio mediaservice imageformats styles sqldrivers; do
             if [[ -d "$qt/plugins/$category" ]]; then
               mkdir -p "$plugins/$category"
-              find "$qt/plugins/$category" -maxdepth 1 -name '*.dylib' ! -name '*_debug.dylib' -exec cp '{}' "$plugins/$category/" \;
+              case "$category" in
+                platforms) cp "$qt/plugins/platforms/libqcocoa.dylib" "$plugins/platforms/" ;;
+                sqldrivers) cp "$qt/plugins/sqldrivers/libqsqlite.dylib" "$plugins/sqldrivers/" ;;
+                *) find "$qt/plugins/$category" -maxdepth 1 -name '*.dylib' ! -name '*_debug.dylib' -exec cp '{}' "$plugins/$category/" \; ;;
+              esac
             fi
           done
           test -f "$plugins/platforms/libqcocoa.dylib"
