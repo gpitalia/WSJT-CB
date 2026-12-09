@@ -1,0 +1,106 @@
+name: Build WSJT-CB for macOS Intel
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  dmg:
+    if: github.repository == 'gpitalia/WSJT-CB'
+    runs-on: macos-15-intel
+    timeout-minutes: 55
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Install dependencies
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = x86_64
+          sw_vers
+          brew install boost fftw hamlib libusb ninja pkgconf gcc@14
+          brew list --versions boost fftw hamlib libusb gcc@14
+          python3 -m venv "$RUNNER_TEMP/qt-tools"
+          "$RUNNER_TEMP/qt-tools/bin/pip" install aqtinstall==3.3.0 cmake==3.31.6
+          "$RUNNER_TEMP/qt-tools/bin/aqt" install-qt mac desktop 5.15.2 clang_64 -O "$RUNNER_TEMP/qt" --archives qtbase qtmultimedia qtserialport qtwebsockets qttools qttranslations qtdeclarative qtsvg
+          echo "$RUNNER_TEMP/qt-tools/bin" >> "$GITHUB_PATH"
+      - name: Configure and compile
+        run: |
+          set -euxo pipefail
+          qt="$RUNNER_TEMP/qt/5.15.2/clang_64"
+          fc="$(brew --prefix gcc@14)/bin/gfortran-14"
+          gomp="$("$fc" -print-file-name=libgomp.dylib)"
+          test -f "$gomp"
+          python3 - "$gomp" <<'PY'
+          from pathlib import Path
+          import sys
+
+          p = Path('CMakeLists.txt')
+          source = p.read_text()
+          for old, new in [
+              ('${CMAKE_PROJECT_NAME}.app/Contents/', '${PROJECT_EXECUTABLE_NAME}.app/Contents/'),
+              ('-std=c++11 -stdlib=libc++', '-std=c++17 -stdlib=libc++'),
+              ('"gomp;gcc_s.1"', '"' + sys.argv[1] + '"'),
+              ('if (NOT is_debug_build)\n  # add this sub-directory', 'if (NOT is_debug_build AND NOT APPLE)\n  # add this sub-directory'),
+          ]:
+              if old not in source:
+                  raise SystemExit(f'Missing expected CMake text: {old}')
+              source = source.replace(old, new)
+          p.write_text(source)
+          PY
+          cmake -S . -B build -G Ninja             -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64             -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0             -DCMAKE_OSX_SYSROOT="$(xcrun --sdk macosx --show-sdk-path)"             -DCMAKE_Fortran_COMPILER="$fc" -DCMAKE_PREFIX_PATH="$qt;$(brew --prefix)"             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/stage"             -DWSJT_SKIP_MANPAGES=ON -DWSJT_GENERATE_DOCS=OFF
+          cmake --build build --parallel 4
+          cmake --install build
+      - name: Verify the application and package the DMG
+        run: |
+          set -euxo pipefail
+          qt="$RUNNER_TEMP/qt/5.15.2/clang_64"
+          mkdir -p image dist
+          ditto "$RUNNER_TEMP/stage/wsjtcb.app" image/WSJT-CB.app
+          app="$PWD/image/WSJT-CB.app"
+          bin="$app/Contents/MacOS"
+          plugins="$app/Contents/PlugIns"
+          for category in platforms audio mediaservice imageformats styles sqldrivers; do
+            if [[ -d "$qt/plugins/$category" ]]; then
+              mkdir -p "$plugins/$category"
+              find "$qt/plugins/$category" -maxdepth 1 -name '*.dylib' ! -name '*_debug.dylib' -exec cp '{}' "$plugins/$category/" \;
+            fi
+          done
+          test -f "$plugins/platforms/libqcocoa.dylib"
+          test -f "$plugins/sqldrivers/libqsqlite.dylib"
+          printf '[Paths]\nPlugins = PlugIns\n' > "$app/Contents/Resources/qt.conf"
+          cat > "$RUNNER_TEMP/fixup.cmake" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.16)
+          include(BundleUtilities)
+          file(GLOB_RECURSE plugins "${app}/Contents/PlugIns/*.dylib")
+          set(BU_CHMOD_BUNDLE_ITEMS ON)
+          fixup_bundle("${app}" "${plugins}" "${search_dirs}")
+          CMAKE
+          fc="$(brew --prefix gcc@14)/bin/gfortran-14"
+          gcc_lib="$(dirname "$("$fc" -print-file-name=libgomp.dylib)")"
+          cmake "-Dapp=$app" "-Dsearch_dirs=$qt/lib;$gcc_lib;$(brew --prefix)/lib" -P "$RUNNER_TEMP/fixup.cmake"
+          while IFS= read -r -d '' binary; do
+            if file -b "$binary" | grep 'Mach-O' >/dev/null; then
+              lipo -verify_arch x86_64 "$binary"
+              if otool -L "$binary" | tail -n +2 | grep -E '^[[:space:]]+/(usr/local|opt|Users|private|Volumes)/'; then
+                echo "External dependency in $binary"
+                exit 1
+              fi
+            fi
+          done < <(find "$app" -type f -print0)
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          "$bin/rigctl-wsjtcb" --version
+          "$bin/rigctl-wsjtcb" -l | grep -iE '5555|Anytone' || true
+          test -x "$bin/jt9"
+          test -f "$app/Contents/Resources/wsjtcb/cty.dat"
+          cp COPYING image/COPYING.txt
+          ln -s /Applications image/Applications
+          hdiutil create -volname WSJT-CB -srcfolder image -format UDZO dist/WSJT-CB-macOS-Intel.dmg
+          hdiutil verify dist/WSJT-CB-macOS-Intel.dmg
+          (cd dist && shasum -a 256 WSJT-CB-macOS-Intel.dmg > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: WSJT-CB-macOS-Intel
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
