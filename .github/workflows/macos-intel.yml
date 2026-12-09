@@ -103,13 +103,19 @@ jobs:
           cmake "-Dapp=$app" "-Dsearch_dirs=$qt/lib;$gcc_lib;$(brew --prefix)/lib" -P "$RUNNER_TEMP/fixup.cmake"
           while IFS= read -r -d '' binary; do
             if file -b "$binary" | grep 'Mach-O' >/dev/null; then
-              lipo -verify_arch x86_64 "$binary"
+              archs="$(lipo -archs "$binary")"
+              if [[ " $archs " != *" x86_64 "* ]]; then
+                echo "Missing x86_64 in $binary ($archs)"
+                exit 1
+              fi
               if otool -L "$binary" | tail -n +2 | grep -E '^[[:space:]]+/(usr/local|opt|Users|private|Volumes)/'; then
                 echo "External dependency in $binary"
                 exit 1
               fi
             fi
           done < <(find "$app" -type f -print0)
+          test "$(lipo -archs "$bin/wsjtcb")" = x86_64
+          vtool -show-build "$bin/wsjtcb"
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           "$bin/rigctl-wsjtcb" --version
