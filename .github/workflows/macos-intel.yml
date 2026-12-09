@@ -65,6 +65,13 @@ jobs:
                   raise SystemExit(f"Could not update the {direction} WSPR permutation")
               source = source.replace(old, new)
           wspr.write_text(source)
+
+          for name in ("widgets/displaytext.cpp", "widgets/mainwindow.cpp"):
+              widget = Path(name)
+              source = widget.read_text()
+              if '"/sounds/' not in source:
+                  raise SystemExit(f"Could not find sound paths in {name}")
+              widget.write_text(source.replace('"/sounds/', '"/../Resources/sounds/'))
           PY
           cmake -S . -B build -G Ninja             -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64             -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0             -DCMAKE_OSX_SYSROOT="$(xcrun --sdk macosx --show-sdk-path)"             -DCMAKE_Fortran_COMPILER="$fc" -DCMAKE_PREFIX_PATH="$qt;$(brew --prefix)"             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/stage"             -DWSJT_SKIP_MANPAGES=ON -DWSJT_GENERATE_DOCS=OFF
           cmake --build build --parallel 4
@@ -78,6 +85,8 @@ jobs:
           app="$PWD/image/WSJT-CB.app"
           bin="$app/Contents/MacOS"
           plugins="$app/Contents/PlugIns"
+          mv "$bin/sounds" "$app/Contents/Resources/sounds"
+          test -f "$app/Contents/Resources/sounds/CQ.wav"
           for category in platforms audio mediaservice imageformats styles sqldrivers; do
             if [[ -d "$qt/plugins/$category" ]]; then
               mkdir -p "$plugins/$category"
