@@ -133,14 +133,16 @@ jobs:
             fi
           done < <(find "$app" -type l -print0)
           while IFS= read -r -d '' binary; do
-            if [[ "$binary" != *.framework/* ]] && file -b "$binary" | grep 'Mach-O' >/dev/null; then
+            if [[ "$binary" != "$bin/wsjtcb" && "$binary" != *.framework/* ]] && file -b "$binary" | grep 'Mach-O' >/dev/null; then
               codesign --force --sign - --timestamp=none "$binary"
             fi
           done < <(find "$app" -type f -print0)
           for framework in "$app/Contents/Frameworks/"*.framework; do
             codesign --force --sign - --timestamp=none "$framework"
           done
-          codesign --force --sign - --timestamp=none "$app"
+          if ! codesign --force --deep --sign - --timestamp=none "$app"; then
+            echo '::warning::Could not apply a recursive ad hoc signature. See the mounted-image smoke test.'
+          fi
           if ! codesign --verify --deep --strict --verbose=4 "$app"; then
             echo '::warning::Recursive signature verification failed. See the mounted-image smoke test.'
           fi
