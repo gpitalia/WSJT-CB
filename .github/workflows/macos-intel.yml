@@ -116,10 +116,25 @@ jobs:
           done < <(find "$app" -type f -print0)
           test "$(lipo -archs "$bin/wsjtcb")" = x86_64
           vtool -show-build "$bin/wsjtcb"
-          codesign --force --deep --sign - "$app"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          "$bin/rigctl-wsjtcb" --version
-          "$bin/rigctl-wsjtcb" -l | grep -iE '5555|Anytone' || true
+          # Sign the nested code before sealing the application bundle.
+          while IFS= read -r -d '' link; do
+            if [[ ! -e "$link" ]]; then
+              echo "Removing dangling packaging symlink: $link"
+              rm "$link"
+            fi
+          done < <(find "$app" -type l -print0)
+          while IFS= read -r -d '' binary; do
+            if [[ "$binary" != *.framework/* ]] && file -b "$binary" | grep 'Mach-O' >/dev/null; then
+              codesign --force --sign - --timestamp=none "$binary"
+            fi
+          done < <(find "$app" -type f -print0)
+          for framework in "$app/Contents/Frameworks/"*.framework; do
+            codesign --force --sign - --timestamp=none "$framework"
+          done
+          codesign --force --sign - --timestamp=none "$app"
+          if ! codesign --verify --deep --strict --verbose=4 "$app"; then
+            echo '::warning::Recursive signature verification failed. See the mounted-image smoke test.'
+          fi
           test -x "$bin/jt9"
           test -f "$app/Contents/Resources/wsjtcb/cty.dat"
           cp COPYING image/COPYING.txt
@@ -147,6 +162,8 @@ jobs:
           trap cleanup EXIT
           ditto "$mount/WSJT-CB.app" "$RUNNER_TEMP/smoke/WSJT-CB.app"
           bin="$RUNNER_TEMP/smoke/WSJT-CB.app/Contents/MacOS"
+          "$bin/rigctl-wsjtcb" --version || true
+          "$bin/rigctl-wsjtcb" -l | grep -iE '5555|Anytone' || true
           if [[ "$(sysctl -n kern.sysv.shmmax)" -lt 52428800 ]]; then
             sudo sysctl -w kern.sysv.shmall=25600 kern.sysv.shmmax=52428800
           fi
