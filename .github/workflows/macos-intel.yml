@@ -54,6 +54,17 @@ jobs:
               raise SystemExit("Could not find the resource path selector")
           source = source.replace(anchor, '#if defined (Q_OS_MAC)\n    return QApplication::applicationDirPath () + QStringLiteral("/../Resources/") + PROJECT_EXECUTABLE_NAME;\n#endif\n' + anchor)
           config.write_text(source)
+
+          wspr = Path("WSPR/WSPRBandHopping.cpp")
+          source = wspr.read_text().replace("#include <random>", "#include <algorithm>\n#include <random>")
+          for direction in ("rx", "tx"):
+              perm = f"m_->{direction}_permutation_"
+              old = f"std::random_shuffle (std::begin ({perm}), std::end ({perm}));"
+              new = f"std::shuffle (std::begin ({perm}), std::end ({perm}), m_->gen_);"
+              if source.count(old) != 1:
+                  raise SystemExit(f"Could not update the {direction} WSPR permutation")
+              source = source.replace(old, new)
+          wspr.write_text(source)
           PY
           cmake -S . -B build -G Ninja             -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64             -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0             -DCMAKE_OSX_SYSROOT="$(xcrun --sdk macosx --show-sdk-path)"             -DCMAKE_Fortran_COMPILER="$fc" -DCMAKE_PREFIX_PATH="$qt;$(brew --prefix)"             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/stage"             -DWSJT_SKIP_MANPAGES=ON -DWSJT_GENERATE_DOCS=OFF
           cmake --build build --parallel 4
@@ -116,3 +127,35 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 7
+      - name: Smoke test from the mounted DMG
+        run: |
+          set -euxo pipefail
+          mount="$RUNNER_TEMP/wsjtcb-mount"
+          mkdir -p "$mount" "$RUNNER_TEMP/smoke"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" dist/WSJT-CB-macOS-Intel.dmg
+          gui=''
+          cleanup() {
+            if [[ -n "$gui" ]]; then kill "$gui" 2>/dev/null || true; fi
+            hdiutil detach "$mount" >/dev/null || true
+          }
+          trap cleanup EXIT
+          ditto "$mount/WSJT-CB.app" "$RUNNER_TEMP/smoke/WSJT-CB.app"
+          bin="$RUNNER_TEMP/smoke/WSJT-CB.app/Contents/MacOS"
+          if [[ "$(sysctl -n kern.sysv.shmmax)" -lt 52428800 ]]; then
+            sudo sysctl -w kern.sysv.shmall=25600 kern.sysv.shmmax=52428800
+          fi
+          env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin             "$bin/wsjtcb" --test-mode > "$RUNNER_TEMP/wsjtcb-smoke.log" 2>&1 &
+          gui=$!
+          for i in {1..20}; do
+            if ! kill -0 "$gui" 2>/dev/null; then break; fi
+            if pgrep -P "$gui" -x jt9 >/dev/null; then
+              sleep 2
+              if kill -0 "$gui" 2>/dev/null && pgrep -P "$gui" -x jt9 >/dev/null; then
+                echo 'WSJT-CB started its bundled jt9 decoder.'
+                exit 0
+              fi
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/wsjtcb-smoke.log"
+          exit 1
